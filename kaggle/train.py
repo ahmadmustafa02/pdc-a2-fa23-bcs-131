@@ -40,14 +40,23 @@ def split(seed, food_dir, tr=0.70, te=0.20):
         train += ids[:a]; test += ids[a:b]; reserved += ids[b:]
     return train, test, reserved
 
+def find(name):
+    """Find files called `name` anywhere under /kaggle/input (skips the huge images/ folders)."""
+    hits = []
+    for dp, dn, fn in os.walk("/kaggle/input"):
+        dn[:] = [d for d in dn if d != "images"]
+        if name in fn: hits.append(os.path.join(dp, name))
+    return hits
+
 def find_root():
-    for pat in ("/kaggle/input/*/meta/classes.txt", "/kaggle/input/*/*/meta/classes.txt",
-                "/kaggle/input/*/*/*/meta/classes.txt"):
-        for p in glob.glob(pat):
-            root = Path(p).parent.parent
-            if (root / "images").is_dir():
-                return root
-    sys.exit("Food-101 not found under /kaggle/input")
+    for p in find("classes.txt"):
+        meta = Path(p).parent
+        if meta.name == "meta" and (meta.parent / "images").is_dir():
+            return meta.parent
+    P("Nothing found. Contents of /kaggle/input:")
+    for dp, dn, fn in os.walk("/kaggle/input"):
+        if dp.count("/") <= 5: P("  ", dp, dn[:5])
+    sys.exit("Food-101 not found under /kaggle/input - attach dansbecker/food-101 as an input")
 
 # ---------- data ----------
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
@@ -136,7 +145,7 @@ P(f"train={len(train_ids)} test={len(test_ids)}")
 (OUT / "test.txt").write_text("\n".join(test_ids))
 test_items = [(i, cidx[i.split("/")[0]]) for i in test_ids]
 
-ckpt = glob.glob("/kaggle/input/*/model.pt")
+ckpt = find("model.pt")
 retrain = bool(ckpt)
 bs = BS_PER_GPU * max(1, ngpu)
 crit = nn.CrossEntropyLoss(label_smoothing=0.1)
@@ -164,9 +173,9 @@ else:
     sd = torch.load(ckpt[0], map_location="cpu")
     m = build(False); m.load_state_dict({k.replace("module.", ""): v for k, v in sd.items()})
     model = wrap(m)
-    lt = glob.glob("/kaggle/input/*/latest.txt")
+    lt = find("latest.txt")
     batch_name = open(lt[0]).read().strip()
-    csvp = glob.glob(f"/kaggle/input/*/{batch_name}.csv")
+    csvp = find(f"{batch_name}.csv")
     if not csvp: sys.exit(f"batch file {batch_name}.csv not found")
     rows = list(csv.DictReader(open(csvp[0])))
     batch_items = [(r["image_id"].strip(), cidx[r["label"].strip()]) for r in rows]
@@ -196,7 +205,7 @@ torch.save({k: v.cpu() for k, v in core.state_dict().items()}, OUT / "model.pt")
 
 if retrain:
     old = {}
-    mp = glob.glob("/kaggle/input/*/metrics.json")
+    mp = find("metrics.json")
     if mp: old = json.load(open(mp[0]))
     gpus, tmin = old.get("gpus", ngpu), old.get("train_minutes", round(mins, 1))
 else:
