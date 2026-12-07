@@ -5,7 +5,8 @@ K=ahmadmustafabutt
 KERNEL=$K/food101-train
 R=ahmadmustafabutt/fa23-bcs-131-food101
 APP_URL=http://localhost:8000
-ACCEL=Gpu          # Kaggle's default GPU = 2x Tesla T4 (train.py prints the GPU count). See: kaggle kernels push --help
+ACCEL=NvidiaTeslaP100   # retired name: Kaggle runs it on its default GPU, 2x Tesla T4 (train.py prints the GPU count).
+                        # In testing this started at once, while NvidiaTeslaT4/Gpu requests sat queued for hours.
 
 # (1) which batch file did the latest commit add/change?
 CH=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- data/ | grep '\.csv$' | tail -1 || true)
@@ -35,7 +36,7 @@ sleep 20
 
 # (3) poll: 40-minute timeout once the run has started, and a hard stop after 55 minutes in total
 #     (time spent in Kaggle's queue does not count toward the 40 minutes; the grader waits up to 60)
-OK=0; SEEN=0; START=$(date +%s); RUN_START=""
+OK=0; SEEN=0; START=$(date +%s); RUN_START=""; REPUSHED=0
 while true; do
   S=$(kaggle kernels status $KERNEL || true); NOW=$(date +%s)
   echo "kernel [$(( (NOW-START)/60 )) min]: $S"
@@ -44,6 +45,10 @@ while true; do
   if [ "$SEEN" = 1 ] || [ $((NOW-START)) -gt 180 ]; then
     if echo "$S" | grep -qi complete; then OK=1; break; fi
     if echo "$S" | grep -qiE "error|cancel|fail"; then echo "kernel failed"; exit 1; fi
+  fi
+  # stuck in Kaggle's queue for 6 min -> push a fresh version once (it replaces the stuck one)
+  if [ -z "$RUN_START" ] && [ "$REPUSHED" = 0 ] && [ $((NOW-START)) -gt 360 ] && echo "$S" | grep -qi queued; then
+    echo "still queued after 6 min, pushing a fresh version"; kaggle kernels push -p kaggle/ --accelerator $ACCEL || true; REPUSHED=1
   fi
   if [ -n "$RUN_START" ] && [ $((NOW-RUN_START)) -gt 2400 ]; then break; fi
   if [ $((NOW-START)) -gt 3300 ]; then break; fi
