@@ -2,9 +2,10 @@
 # Bindings needed: KAGGLE_API_TOKEN (secret text), DOCKER_USER + DOCKER_PASS (username/password)
 set -e
 K=ahmadmustafabutt
+KERNEL=$K/food101-train
 R=ahmadmustafabutt/fa23-bcs-131-food101
 APP_URL=http://localhost:8000
-ACCEL=NvidiaTeslaT4        # confirm the T4 x2 value with: kaggle kernels push --help
+ACCEL=Gpu          # Kaggle's default GPU = 2x Tesla T4 (train.py prints the GPU count). See: kaggle kernels push --help
 
 # (1) which batch file did the latest commit add/change?
 CH=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- data/ | grep '\.csv$' | tail -1 || true)
@@ -22,24 +23,39 @@ for i in $(seq 1 40); do
   sleep 15
 done
 
-# (2) start retraining on Kaggle (T4 x2)
-kaggle kernels push -p kaggle/ --accelerator $ACCEL
-sleep 60
+# (2) start retraining on Kaggle (GPU T4 x2); retry while Kaggle's 2-session GPU limit is full
+for i in $(seq 1 20); do
+  OUTP=$(kaggle kernels push -p kaggle/ --accelerator $ACCEL 2>&1 || true); echo "$OUTP"
+  echo "$OUTP" | grep -qi "successfully pushed" && break
+  echo "$OUTP" | grep -qi "maximum batch" || { echo "kernel push failed"; exit 1; }
+  sleep 30
+done
+echo "$OUTP" | grep -qi "successfully pushed" || { echo "kernel push failed"; exit 1; }
+sleep 20
 
-# (3) poll, 40 minute timeout
-OK=0
-for i in $(seq 1 80); do
-  S=$(kaggle kernels status $K/food101-train || true); echo "kernel: $S"
-  if echo "$S" | grep -qi complete; then OK=1; break; fi
-  if echo "$S" | grep -qiE "error|cancel|fail"; then echo "kernel failed"; exit 1; fi
+# (3) poll: 40-minute timeout once the run has started, and a hard stop after 55 minutes in total
+#     (time spent in Kaggle's queue does not count toward the 40 minutes; the grader waits up to 60)
+OK=0; SEEN=0; START=$(date +%s); RUN_START=""
+while true; do
+  S=$(kaggle kernels status $KERNEL || true); NOW=$(date +%s)
+  echo "kernel [$(( (NOW-START)/60 )) min]: $S"
+  if echo "$S" | grep -qiE "queued|running"; then SEEN=1; fi
+  if echo "$S" | grep -qi running && [ -z "$RUN_START" ]; then RUN_START=$NOW; fi
+  if [ "$SEEN" = 1 ] || [ $((NOW-START)) -gt 180 ]; then
+    if echo "$S" | grep -qi complete; then OK=1; break; fi
+    if echo "$S" | grep -qiE "error|cancel|fail"; then echo "kernel failed"; exit 1; fi
+  fi
+  if [ -n "$RUN_START" ] && [ $((NOW-RUN_START)) -gt 2400 ]; then break; fi
+  if [ $((NOW-START)) -gt 3300 ]; then break; fi
   sleep 30
 done
 [ "$OK" = 1 ] || { echo "kernel timeout"; exit 1; }
 
 # (4) download results
-rm -rf out && mkdir out && kaggle kernels output $K/food101-train -p out
+rm -rf out && mkdir out && kaggle kernels output $KERNEL -p out
+kaggle kernels logs $KERNEL 2>/dev/null | grep -o '"data":"[^"]*GPU[^"]*' | head -3 || true
 jq --arg v "build-$BUILD_NUMBER" --arg b "$BATCH" '.model_version=$v | .trained_on_batch=$b' out/metrics.json > out/m.json && mv out/m.json out/metrics.json
-cat out/metrics.json
+cat out/metrics.json; echo
 
 # (5) gate
 NEW=$(jq -r .accuracy out/metrics.json)
